@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const { db } = require('./db');
 
-const SESSION_DAYS = 7;
+const SESSION_HOURS = 12;
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -20,7 +20,7 @@ function verifyPassword(password, storedHash) {
 
 function createSession(userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + SESSION_HOURS * 60 * 60 * 1000).toISOString();
   db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(
     token,
     userId,

@@ -17,8 +17,8 @@ export default function ResetPasswordPage() {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
-    if (newPassword.length < 6) {
-      return setError('Password must be at least 6 characters.');
+    if (newPassword.length < 12) {
+      return setError('Password must be at least 12 characters.');
     }
     if (newPassword !== confirmPassword) {
       return setError('Passwords do not match.');
@@ -82,7 +82,7 @@ export default function ResetPasswordPage() {
               <div>
                 <h1 className="text-xl font-extrabold text-slate-900">Set a new password</h1>
                 <p className="mt-1 text-xs text-slate-500">
-                  Choose a strong password with at least 6 characters.
+                  Choose a strong password with at least 12 characters.
                 </p>
               </div>
 
@@ -101,7 +101,8 @@ export default function ResetPasswordPage() {
                     required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
+                    minLength={12}
+                    placeholder="Minimum 12 characters"
                     className="input-field pl-10"
                   />
                 </div>

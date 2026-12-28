@@ -28,10 +28,10 @@ Complete fleet, orders, client payments, expenses, vehicle compliance tracking, 
 
 | Role   | Username  | Email                         | Password    |
 |--------|-----------|-------------------------------|-------------|
-| Admin  | `admin`   | `admin@maruthitransport.com`  | `admin123`  |
-| Driver | `ravi`    | `ravi@maruthitransport.com`   | `driver123` |
-| Driver | `senthil` | `senthil@maruthitransport.com`| `driver123` |
-| Driver | `karthik` | `karthik@maruthitransport.com`| `driver123` |
+| Admin  | `admin`   | `admin@maruthitransport.com`  | `TransportAdmin2026!` |
+| Driver | `ravi`    | `ravi@maruthitransport.com`   | `RaviDriver2026!` |
+| Driver | `senthil` | `senthil@maruthitransport.com`| `SenthilDriver2026!` |
+| Driver | `karthik` | `karthik@maruthitransport.com`| `KarthikDriver2026!` |
 
 ## Quick Start
 
@@ -53,3 +53,13 @@ Go to **Admin → Settings → Email / SMTP Configuration** (or copy `.env.examp
 - **Port**: `587` (SSL unchecked)
 - **Username**: your Gmail address
 - **Password**: a Gmail **App Password**
+
+## Production deployment and security
+
+- This version uses SQLite at `server/data/maruthi_transport.db`. Attach persistent storage to `server/data` and back it up; a deploy that replaces this directory can lose application records. PostgreSQL is not currently implemented by this codebase.
+- Set `NODE_ENV=production` and `APP_URL` to the public HTTPS origin. Production startup refuses a missing or non-HTTPS `APP_URL`.
+- On the first production start with an empty database, set `ADMIN_INITIAL_EMAIL` and a unique `ADMIN_INITIAL_PASSWORD` of at least 12 characters. Remove both bootstrap variables after the account is created. Existing databases with known demo passwords are refused at startup until those passwords are changed.
+- Set SMTP values (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`) as private hosting environment variables. Production ignores SMTP values submitted through the Admin Settings form.
+- Login, reset requests, and reset submissions have per-process IP throttles. The app records request method, path, status, user ID and client IP for 180 days; do not log request bodies or tokens. For multi-instance hosting, configure equivalent shared rate limits and central log retention at the hosting layer.
+- Replace demo accounts, review administrator access, and provide users with an organisation-specific privacy notice and contact for privacy requests before entering real personal data. The notice should describe the data collected (including driver contact/license information), purposes, retention, access, sharing, and how people can raise requests or grievances.
+- Use a security review and applicable legal advice before production. These code changes add safeguards but do not certify compliance with Indian law or government website standards.

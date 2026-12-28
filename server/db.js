@@ -34,6 +34,17 @@ function initSchema() {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS request_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      occurred_at TEXT NOT NULL DEFAULT (datetime('now')),
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      status INTEGER NOT NULL,
+      user_id INTEGER,
+      client_ip TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_request_audit_logs_time ON request_audit_logs(occurred_at);
+
     CREATE TABLE IF NOT EXISTS password_resets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,

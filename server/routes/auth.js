@@ -15,8 +15,32 @@ const { getSmtpConfig, sendPasswordResetEmail } = require('../email');
 
 const router = express.Router();
 
+const attempts = new Map();
+function rateLimit(limit, windowMs) {
+  return (req, res, next) => {
+    const key = `${req.path}:${req.ip}`;
+    const now = Date.now();
+    if (attempts.size > 5000) {
+      for (const [attemptKey, attempt] of attempts) {
+        if (now >= attempt.resetAt) attempts.delete(attemptKey);
+      }
+    }
+    const entry = attempts.get(key);
+    if (!entry || now >= entry.resetAt) {
+      attempts.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (entry.count >= limit) {
+      res.set('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+      return res.status(429).json({ error: 'Too many attempts. Please try again later.' });
+    }
+    entry.count += 1;
+    next();
+  };
+}
+
 // POST /api/auth/login
-router.post('/login', (req, res) => {
+router.post('/login', rateLimit(10, 15 * 60 * 1000), (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
     return res.status(400).json({ error: 'Username and password are required.' });
@@ -56,7 +80,7 @@ router.get('/me', requireAuth, (req, res) => {
 });
 
 // POST /api/auth/forgot-password
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', rateLimit(5, 15 * 60 * 1000), async (req, res) => {
   const { username } = req.body || {};
   const identifier = String(username || '').trim();
   if (!identifier) {
@@ -67,11 +91,7 @@ router.post('/forgot-password', async (req, res) => {
     .prepare('SELECT id, username, email, name FROM users WHERE username = ? OR email = ?')
     .get(identifier, identifier);
 
-  if (!user) {
-    return res.status(404).json({
-      error: 'No account found with that username or email.',
-    });
-  }
+  if (!user) return res.json({ ok: true, message: 'If the account exists, reset instructions will be sent to its registered email.' });
 
   const { rawToken, expiresAt } = createPasswordResetToken(user.id);
   const origin =
@@ -95,6 +115,9 @@ router.post('/forgot-password', async (req, res) => {
       : `${localPart[0]}*@${domain}`;
 
   if (!result.delivered) {
+    if (process.env.NODE_ENV === 'production') {
+      return res.json({ ok: true, message: 'If the account exists, reset instructions will be sent to its registered email.' });
+    }
     return res.status(502).json({
       error: `Could not send email via SMTP (${result.error}). Check Settings → Email (SMTP).`,
       maskedEmail,
@@ -111,18 +134,18 @@ router.post('/forgot-password', async (req, res) => {
       result.mode === 'smtp'
         ? `Password reset link sent to ${maskedEmail}.`
         : `Reset link generated for ${maskedEmail}. SMTP is not configured yet, so it has been saved to the local Email Outbox.`,
-    ...(result.mode === 'outbox' ? { previewResetUrl: resetUrl } : {}),
+    ...(result.mode === 'outbox' && process.env.NODE_ENV !== 'production' ? { previewResetUrl: resetUrl } : {}),
   });
 });
 
 // POST /api/auth/reset-password
-router.post('/reset-password', (req, res) => {
+router.post('/reset-password', rateLimit(10, 15 * 60 * 1000), (req, res) => {
   const { token, newPassword } = req.body || {};
   if (!token || !newPassword) {
     return res.status(400).json({ error: 'Reset token and new password are required.' });
   }
-  if (String(newPassword).length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+  if (String(newPassword).length < 12) {
+    return res.status(400).json({ error: 'Password must be at least 12 characters long.' });
   }
 
   const tokenHash = sha256(String(token).trim());
@@ -165,8 +188,8 @@ router.post('/reset-password', (req, res) => {
 // POST /api/auth/change-password
 router.post('/change-password', requireAuth, (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
-  if (!currentPassword || !newPassword || String(newPassword).length < 6) {
-    return res.status(400).json({ error: 'Provide current password and a new password (min 6 chars).' });
+  if (!currentPassword || !newPassword || String(newPassword).length < 12) {
+    return res.status(400).json({ error: 'Provide your current password and a new password (minimum 12 characters).' });
   }
   const user = db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(req.user.id);
   if (!user || !verifyPassword(currentPassword, user.password_hash)) {
@@ -176,6 +199,7 @@ router.post('/change-password', requireAuth, (req, res) => {
     hashPassword(newPassword),
     req.user.id
   );
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(req.user.id, req.token);
   res.json({ ok: true, message: 'Password changed successfully.' });
 });
 
@@ -184,12 +208,14 @@ router.get('/settings', requireAuth, requireRole('admin'), (req, res) => {
   const smtp = getSmtpConfig();
   const outbox = db
     .prepare(
-      `SELECT id, to_email, username, subject, reset_url, delivery_mode, status, error, created_at
+      `SELECT id, to_email, username, subject,
+              CASE WHEN ? = 'production' THEN NULL ELSE reset_url END AS reset_url,
+              delivery_mode, status, error, created_at
        FROM email_outbox
        ORDER BY id DESC
        LIMIT 30`
     )
-    .all();
+    .all(process.env.NODE_ENV || 'development');
   res.json({
     smtp: {
       configured: smtp.configured,
@@ -199,6 +225,7 @@ router.get('/settings', requireAuth, requireRole('admin'), (req, res) => {
       user: smtp.user,
       hasPassword: Boolean(smtp.pass),
       from: smtp.from,
+      managedByEnvironment: process.env.NODE_ENV === 'production',
     },
     adminEmail: req.user.email,
     outbox,
@@ -209,12 +236,12 @@ router.get('/settings', requireAuth, requireRole('admin'), (req, res) => {
 router.put('/settings', requireAuth, requireRole('admin'), (req, res) => {
   const { smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, smtp_from, admin_email } =
     req.body || {};
-  if (smtp_host !== undefined) setSetting('smtp_host', smtp_host.trim());
-  if (smtp_port !== undefined) setSetting('smtp_port', String(smtp_port || 587));
-  if (smtp_secure !== undefined) setSetting('smtp_secure', smtp_secure ? 'true' : 'false');
-  if (smtp_user !== undefined) setSetting('smtp_user', smtp_user.trim());
-  if (smtp_pass !== undefined && smtp_pass !== '') setSetting('smtp_pass', smtp_pass);
-  if (smtp_from !== undefined) setSetting('smtp_from', smtp_from.trim());
+  if (process.env.NODE_ENV !== 'production' && smtp_host !== undefined) setSetting('smtp_host', smtp_host.trim());
+  if (process.env.NODE_ENV !== 'production' && smtp_port !== undefined) setSetting('smtp_port', String(smtp_port || 587));
+  if (process.env.NODE_ENV !== 'production' && smtp_secure !== undefined) setSetting('smtp_secure', smtp_secure ? 'true' : 'false');
+  if (process.env.NODE_ENV !== 'production' && smtp_user !== undefined) setSetting('smtp_user', smtp_user.trim());
+  if (process.env.NODE_ENV !== 'production' && smtp_pass !== undefined && smtp_pass !== '') setSetting('smtp_pass', smtp_pass);
+  if (process.env.NODE_ENV !== 'production' && smtp_from !== undefined) setSetting('smtp_from', smtp_from.trim());
 
   if (admin_email !== undefined && admin_email.trim()) {
     const existing = db

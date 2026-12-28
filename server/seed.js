@@ -1,5 +1,5 @@
 const { db, getWeekBounds, syncVehicleDriverAssignment } = require('./db');
-const { hashPassword } = require('./auth');
+const { hashPassword, verifyPassword } = require('./auth');
 
 function addDays(daysOffset) {
   const d = new Date();
@@ -12,14 +12,34 @@ function addDays(daysOffset) {
 function seedDatabase() {
   const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
   if (userCount > 0) {
+    if (process.env.NODE_ENV === 'production') {
+      const users = db.prepare('SELECT id, password_hash FROM users').all();
+      const knownDemoPasswords = ['admin123', 'driver123', 'TransportAdmin2026!', 'RaviDriver2026!', 'SenthilDriver2026!', 'KarthikDriver2026!'];
+      if (users.some((user) => knownDemoPasswords.some((password) => verifyPassword(password, user.password_hash)))) {
+        throw new Error('Production startup stopped: replace all demo account passwords before deployment.');
+      }
+    }
     return false;
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    const adminEmail = String(process.env.ADMIN_INITIAL_EMAIL || '').trim();
+    const adminPassword = String(process.env.ADMIN_INITIAL_PASSWORD || '');
+    if (!adminEmail || adminPassword.length < 12) {
+      throw new Error('First production startup requires ADMIN_INITIAL_EMAIL and ADMIN_INITIAL_PASSWORD (at least 12 characters). Remove these secrets after the admin account is created.');
+    }
+    db.prepare(
+      `INSERT INTO users (username, email, password_hash, role, name, driver_id)
+       VALUES ('admin', ?, ?, 'admin', 'Administrator', NULL)`
+    ).run(adminEmail, hashPassword(adminPassword));
+    return true;
   }
 
   // 1. Admin account
   db.prepare(
     `INSERT INTO users (username, email, password_hash, role, name, driver_id)
      VALUES (?, ?, ?, 'admin', ?, NULL)`
-  ).run('admin', 'admin@maruthitransport.com', hashPassword('admin123'), 'Maruthi Admin');
+  ).run('admin', 'admin@maruthitransport.com', hashPassword('TransportAdmin2026!'), 'Maruthi Admin');
 
   // 2. Vehicles (with Fitness, Pollution, Tax, Insurance, Permit expiry dates)
   const insertVehicle = db.prepare(
@@ -71,7 +91,7 @@ function seedDatabase() {
     'No. 14, Anna Nagar, Chennai',
     v1
   ).lastInsertRowid;
-  insertUser.run('ravi', 'ravi@maruthitransport.com', hashPassword('driver123'), 'Ravi Kumar', d1);
+  insertUser.run('ravi', 'ravi@maruthitransport.com', hashPassword('RaviDriver2026!'), 'Ravi Kumar', d1);
   syncVehicleDriverAssignment({ vehicleId: v1, driverId: d1 });
 
   const d2 = insertDriver.run(
@@ -84,7 +104,7 @@ function seedDatabase() {
   insertUser.run(
     'senthil',
     'senthil@maruthitransport.com',
-    hashPassword('driver123'),
+    hashPassword('SenthilDriver2026!'),
     'Senthil Murugan',
     d2
   );
@@ -100,7 +120,7 @@ function seedDatabase() {
   insertUser.run(
     'karthik',
     'karthik@maruthitransport.com',
-    hashPassword('driver123'),
+    hashPassword('KarthikDriver2026!'),
     'Karthik Raj',
     d3
   );

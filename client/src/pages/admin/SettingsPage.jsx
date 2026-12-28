@@ -22,6 +22,7 @@ export default function SettingsPage() {
   });
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [hasPassword, setHasPassword] = useState(false);
+  const [smtpManagedByEnvironment, setSmtpManagedByEnvironment] = useState(false);
   const [outbox, setOutbox] = useState([]);
   const [savingSmtp, setSavingSmtp] = useState(false);
 
@@ -33,6 +34,7 @@ export default function SettingsPage() {
       const res = await apiFetch('/api/auth/settings');
       setSmtpConfigured(res.smtp.configured);
       setHasPassword(res.smtp.hasPassword);
+      setSmtpManagedByEnvironment(Boolean(res.smtp.managedByEnvironment));
       setSmtpForm({
         smtp_host: res.smtp.host || '',
         smtp_port: String(res.smtp.port || 587),
@@ -117,6 +119,11 @@ export default function SettingsPage() {
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {smtpManagedByEnvironment && (
+              <p className="sm:col-span-2 rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                Production SMTP is managed through your hosting provider’s private environment settings.
+              </p>
+            )}
             <div className="sm:col-span-2">
               <label className="label-text">Admin Registered Email</label>
               <input
@@ -133,6 +140,7 @@ export default function SettingsPage() {
               <input
                 type="text"
                 value={smtpForm.smtp_host}
+                disabled={smtpManagedByEnvironment}
                 onChange={(e) => setSmtpForm((p) => ({ ...p, smtp_host: e.target.value }))}
                 placeholder="smtp.gmail.com"
                 className="input-field"
@@ -143,6 +151,7 @@ export default function SettingsPage() {
               <input
                 type="number"
                 value={smtpForm.smtp_port}
+                disabled={smtpManagedByEnvironment}
                 onChange={(e) => setSmtpForm((p) => ({ ...p, smtp_port: e.target.value }))}
                 placeholder="587"
                 className="input-field"
@@ -154,6 +163,7 @@ export default function SettingsPage() {
               <input
                 type="text"
                 value={smtpForm.smtp_user}
+                disabled={smtpManagedByEnvironment}
                 onChange={(e) => setSmtpForm((p) => ({ ...p, smtp_user: e.target.value }))}
                 placeholder="you@gmail.com"
                 className="input-field"
@@ -166,6 +176,7 @@ export default function SettingsPage() {
               <input
                 type="password"
                 value={smtpForm.smtp_pass}
+                disabled={smtpManagedByEnvironment}
                 onChange={(e) => setSmtpForm((p) => ({ ...p, smtp_pass: e.target.value }))}
                 placeholder={hasPassword ? 'Leave blank to keep existing' : 'Gmail App Password'}
                 className="input-field"
@@ -177,6 +188,7 @@ export default function SettingsPage() {
               <input
                 type="text"
                 value={smtpForm.smtp_from}
+                disabled={smtpManagedByEnvironment}
                 onChange={(e) => setSmtpForm((p) => ({ ...p, smtp_from: e.target.value }))}
                 className="input-field"
               />
@@ -187,6 +199,7 @@ export default function SettingsPage() {
             <input
               type="checkbox"
               checked={smtpForm.smtp_secure}
+              disabled={smtpManagedByEnvironment}
               onChange={(e) => setSmtpForm((p) => ({ ...p, smtp_secure: e.target.checked }))}
               className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
             />
@@ -230,7 +243,8 @@ export default function SettingsPage() {
               required
               value={pwForm.newPassword}
               onChange={(e) => setPwForm((p) => ({ ...p, newPassword: e.target.value }))}
-              placeholder="Min 6 characters"
+              minLength={12}
+              placeholder="Minimum 12 characters"
               className="input-field"
             />
           </div>

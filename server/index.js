@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const express = require('express');
 const cors = require('cors');
+const { db } = require('./db');
 
 const { seedDatabase } = require('./seed');
 seedDatabase();
@@ -20,9 +21,51 @@ const driverPortalRoutes = require('./routes/driverPortal');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
+const isProduction = process.env.NODE_ENV === 'production';
 
-app.use(cors());
-app.use(express.json({ limit: '2mb' }));
+// Baseline browser security headers. The frontend and API are served from one origin.
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+  if (isProduction) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+
+if (isProduction && (!process.env.APP_URL || !/^https:\/\//i.test(process.env.APP_URL))) {
+  throw new Error('Production requires APP_URL to be set to the public HTTPS origin.');
+}
+
+const allowedOrigin = process.env.APP_URL ? new URL(process.env.APP_URL).origin : null;
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || !allowedOrigin || origin === allowedOrigin) return callback(null, true);
+    return callback(new Error('Origin is not allowed.'));
+  },
+}));
+app.use(express.json({ limit: '200kb' }));
+
+// Retain minimal application access logs for 180 days. Request bodies and tokens are never logged.
+db.prepare("DELETE FROM request_audit_logs WHERE occurred_at < datetime('now', '-180 days')").run();
+const auditPruneTimer = setInterval(() => {
+  db.prepare("DELETE FROM request_audit_logs WHERE occurred_at < datetime('now', '-180 days')").run();
+}, 24 * 60 * 60 * 1000);
+auditPruneTimer.unref();
+app.use((req, res, next) => {
+  res.on('finish', () => {
+    try {
+      db.prepare(`INSERT INTO request_audit_logs (method, path, status, user_id, client_ip)
+                  VALUES (?, ?, ?, ?, ?)`)
+        .run(req.method, req.path.slice(0, 200), res.statusCode, req.user?.id || null, req.ip || null);
+    } catch (err) {
+      console.error('Could not write access audit log:', err.message);
+    }
+  });
+  next();
+});
 
 // Health check
 app.get('/api/health', (req, res) => {

@@ -640,7 +640,8 @@ export default function TrackingPage() {
                   type="password"
                   value={dForm.password}
                   onChange={(e) => setDForm((p) => ({ ...p, password: e.target.value }))}
-                  placeholder={editingDId ? 'Leave blank to keep' : 'Min 6 chars'}
+                  minLength={12}
+                  placeholder={editingDId ? 'Leave blank to keep' : 'Minimum 12 characters'}
                   className="input-field"
                 />
               </div>

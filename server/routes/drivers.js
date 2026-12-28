@@ -45,8 +45,8 @@ router.post('/', (req, res) => {
         error: 'To create a driver login, provide username, email, and password.',
       });
     }
-    if (String(password).length < 6) {
-      return res.status(400).json({ error: 'Driver password must be at least 6 characters.' });
+    if (String(password).length < 12) {
+      return res.status(400).json({ error: 'Driver password must be at least 12 characters.' });
     }
     const dupUser = db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
@@ -128,8 +128,8 @@ router.put('/:id', (req, res) => {
   const cleanEmail = email !== undefined ? String(email).trim() : linkedUser?.email || '';
 
   if (linkedUser) {
-    if (password && String(password).length < 6) {
-      return res.status(400).json({ error: 'Driver password must be at least 6 characters.' });
+    if (password && String(password).length < 12) {
+      return res.status(400).json({ error: 'Driver password must be at least 12 characters.' });
     }
     if (cleanUsername && cleanEmail) {
       const dup = db
@@ -145,15 +145,15 @@ router.put('/:id', (req, res) => {
         linkedUser.id
       );
     }
-    if (password && String(password).length >= 6) {
+    if (password && String(password).length >= 12) {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
         hashPassword(password),
         linkedUser.id
       );
     }
   } else if (cleanUsername && cleanEmail && password) {
-    if (String(password).length < 6) {
-      return res.status(400).json({ error: 'Driver password must be at least 6 characters.' });
+    if (String(password).length < 12) {
+      return res.status(400).json({ error: 'Driver password must be at least 12 characters.' });
     }
     const dup = db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
