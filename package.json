@@ -1,0 +1,21 @@
+{
+  "name": "maruthi-transport",
+  "version": "1.0.0",
+  "description": "Maruthi Transport - Fleet, Orders, Client Payments, Expenses & Driver Salary Management Software",
+  "main": "server/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev:server": "node --watch server/index.js",
+    "dev:client": "npm.cmd --prefix client run dev",
+    "build": "npm.cmd --prefix client run build",
+    "seed": "node server/seed.js",
+    "install:all": "npm.cmd install && npm.cmd --prefix client install"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "nodemailer": "^6.10.0"
+  }
+}
