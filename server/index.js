@@ -3,10 +3,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const express = require('express');
 const cors = require('cors');
-const { db } = require('./db');
-
+const { db, initSchema } = require('./db');
 const { seedDatabase } = require('./seed');
-seedDatabase();
 
 const authRoutes = require('./routes/auth');
 const dashboardRoutes = require('./routes/dashboard');
@@ -22,6 +20,14 @@ const driverPortalRoutes = require('./routes/driverPortal');
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
 const isProduction = process.env.NODE_ENV === 'production';
+
+const ready = initSchema()
+  .then(() => seedDatabase())
+  .then(() => db.prepare("DELETE FROM request_audit_logs WHERE occurred_at < datetime('now', '-180 days')").run());
+
+app.use((req, res, next) => {
+  ready.then(() => next()).catch(next);
+});
 
 // Baseline browser security headers. The frontend and API are served from one origin.
 app.disable('x-powered-by');
@@ -49,20 +55,13 @@ app.use(cors({
 app.use(express.json({ limit: '200kb' }));
 
 // Retain minimal application access logs for 180 days. Request bodies and tokens are never logged.
-db.prepare("DELETE FROM request_audit_logs WHERE occurred_at < datetime('now', '-180 days')").run();
-const auditPruneTimer = setInterval(() => {
-  db.prepare("DELETE FROM request_audit_logs WHERE occurred_at < datetime('now', '-180 days')").run();
-}, 24 * 60 * 60 * 1000);
-auditPruneTimer.unref();
 app.use((req, res, next) => {
   res.on('finish', () => {
-    try {
-      db.prepare(`INSERT INTO request_audit_logs (method, path, status, user_id, client_ip)
-                  VALUES (?, ?, ?, ?, ?)`)
-        .run(req.method, req.path.slice(0, 200), res.statusCode, req.user?.id || null, req.ip || null);
-    } catch (err) {
-      console.error('Could not write access audit log:', err.message);
-    }
+    Promise.resolve()
+      .then(() => db.prepare(`INSERT INTO request_audit_logs (method, path, status, user_id, client_ip)
+                              VALUES (?, ?, ?, ?, ?)`)
+        .run(req.method, req.path.slice(0, 200), res.statusCode, req.user?.id || null, req.ip || null))
+      .catch((err) => console.error('Could not write access audit log:', err.message));
   });
   next();
 });
@@ -108,6 +107,17 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: err.message || 'Internal server error.' });
 });
 
-app.listen(PORT, () => {
-  console.log(`Maruthi Transport server running at http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  ready
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`Maruthi Transport server running at http://localhost:${PORT}`);
+      });
+    })
+    .catch((error) => {
+      console.error('Could not initialize the application:', error.message);
+      process.exitCode = 1;
+    });
+}
+
+module.exports = app;

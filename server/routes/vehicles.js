@@ -1,13 +1,13 @@
-const express = require('express');
+const asyncRouter = require('../asyncRouter');
 const { db, syncVehicleDriverAssignment } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
 // GET /api/vehicles
-router.get('/', (req, res) => {
-  const rows = db
+router.get('/', async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT v.*,
               d.name AS driver_name,
@@ -23,7 +23,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/vehicles
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const {
     vehicle_no,
     vehicle_model,
@@ -40,12 +40,12 @@ router.post('/', (req, res) => {
   }
 
   const normalizedNo = String(vehicle_no).trim().toUpperCase();
-  const exists = db.prepare('SELECT id FROM vehicles WHERE vehicle_no = ?').get(normalizedNo);
+  const exists = await db.prepare('SELECT id FROM vehicles WHERE vehicle_no = ?').get(normalizedNo);
   if (exists) {
     return res.status(409).json({ error: 'A vehicle with this number already exists.' });
   }
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO vehicles (
         vehicle_no, vehicle_model, fitness_expiry, pollution_expiry,
@@ -64,10 +64,10 @@ router.post('/', (req, res) => {
 
   const vehicleId = result.lastInsertRowid;
   if (driver_id) {
-    syncVehicleDriverAssignment({ vehicleId, driverId: Number(driver_id) });
+    await syncVehicleDriverAssignment({ vehicleId, driverId: Number(driver_id) });
   }
 
-  const created = db
+  const created = await db
     .prepare(
       `SELECT v.*, d.name AS driver_name, d.phone AS driver_phone
        FROM vehicles v LEFT JOIN drivers d ON d.id = v.driver_id WHERE v.id = ?`
@@ -77,9 +77,9 @@ router.post('/', (req, res) => {
 });
 
 // PUT /api/vehicles/:id
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM vehicles WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Vehicle not found.' });
 
   const {
@@ -95,14 +95,14 @@ router.put('/:id', (req, res) => {
 
   const normalizedNo =
     vehicle_no !== undefined ? String(vehicle_no).trim().toUpperCase() : existing.vehicle_no;
-  const dup = db
+  const dup = await db
     .prepare('SELECT id FROM vehicles WHERE vehicle_no = ? AND id != ?')
     .get(normalizedNo, id);
   if (dup) {
     return res.status(409).json({ error: 'Another vehicle already uses this vehicle number.' });
   }
 
-  db.prepare(
+  await db.prepare(
     `UPDATE vehicles
      SET vehicle_no = ?, vehicle_model = ?, fitness_expiry = ?, pollution_expiry = ?,
          tax_expiry = ?, insurance_expiry = ?, permit_expiry = ?
@@ -120,15 +120,15 @@ router.put('/:id', (req, res) => {
 
   // Sync vehicle_no on orders/expenses for consistency
   if (normalizedNo !== existing.vehicle_no) {
-    db.prepare('UPDATE orders SET vehicle_no = ? WHERE vehicle_id = ?').run(normalizedNo, id);
-    db.prepare('UPDATE expenses SET vehicle_no = ? WHERE vehicle_id = ?').run(normalizedNo, id);
+    await db.prepare('UPDATE orders SET vehicle_no = ? WHERE vehicle_id = ?').run(normalizedNo, id);
+    await db.prepare('UPDATE expenses SET vehicle_no = ? WHERE vehicle_id = ?').run(normalizedNo, id);
   }
 
   if (driver_id !== undefined) {
-    syncVehicleDriverAssignment({ vehicleId: id, driverId: driver_id ? Number(driver_id) : null });
+    await syncVehicleDriverAssignment({ vehicleId: id, driverId: driver_id ? Number(driver_id) : null });
   }
 
-  const updated = db
+  const updated = await db
     .prepare(
       `SELECT v.*, d.name AS driver_name, d.phone AS driver_phone
        FROM vehicles v LEFT JOIN drivers d ON d.id = v.driver_id WHERE v.id = ?`
@@ -138,10 +138,10 @@ router.put('/:id', (req, res) => {
 });
 
 // DELETE /api/vehicles/:id
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE vehicle_id = ?').run(id);
-  const info = db.prepare('DELETE FROM vehicles WHERE id = ?').run(id);
+  await db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE vehicle_id = ?').run(id);
+  const info = await db.prepare('DELETE FROM vehicles WHERE id = ?').run(id);
   if (!info.changes) return res.status(404).json({ error: 'Vehicle not found.' });
   res.json({ ok: true });
 });

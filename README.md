@@ -24,27 +24,21 @@ Complete fleet, orders, client payments, expenses, vehicle compliance tracking, 
   - **My Payments**: Shows This Week's Salary, Unpaid/Pending, Paid, Total Earned, Weekly Salary Report, and Load History.
 - **Standard Material Presets**: `Rupis`, `Savudu`, `M Sand`, `P Sand`, `Gravel`, `Blue Metals`, `Hot Milling` (custom materials also supported).
 
-## Demo Login Accounts
-
-| Role   | Username  | Email                         | Password    |
-|--------|-----------|-------------------------------|-------------|
-| Admin  | `admin`   | `admin@maruthitransport.com`  | `TransportAdmin2026!` |
-| Driver | `ravi`    | `ravi@maruthitransport.com`   | `RaviDriver2026!` |
-| Driver | `senthil` | `senthil@maruthitransport.com`| `SenthilDriver2026!` |
-| Driver | `karthik` | `karthik@maruthitransport.com`| `KarthikDriver2026!` |
-
 ## Quick Start
 
 1. Build the frontend:
    ```bash
    npm run build
    ```
-2. Start the server (auto-creates & seeds SQLite database at `server/data/maruthi_transport.db`):
+2. Copy `.env.example` to `.env` and set `ADMIN_INITIAL_USERNAME`, `ADMIN_INITIAL_EMAIL`, and a unique `ADMIN_INITIAL_PASSWORD` of at least 12 characters. Leave `DATABASE_URL` empty for local SQLite, or set it to a Supabase Postgres connection string.
+3. Start the server (creates the initial admin account when the users table is empty):
    ```bash
    npm start
    ```
    Or double-click **`start.bat`** on Windows.
-3. Open **http://localhost:4000** in your browser.
+4. Open **http://localhost:4000** in your browser.
+
+Without `DATABASE_URL`, local development uses SQLite at `server/data/maruthi_transport.db`. With `DATABASE_URL`, the server uses Supabase Postgres. Existing SQLite data is not automatically copied to Supabase.
 
 ## Enabling Real Forgot Password Emails (Optional)
 
@@ -56,10 +50,11 @@ Go to **Admin → Settings → Email / SMTP Configuration** (or copy `.env.examp
 
 ## Production deployment and security
 
-- This version uses SQLite at `server/data/maruthi_transport.db`. Attach persistent storage to `server/data` and back it up; a deploy that replaces this directory can lose application records. PostgreSQL is not currently implemented by this codebase.
-- Set `NODE_ENV=production` and `APP_URL` to the public HTTPS origin. Production startup refuses a missing or non-HTTPS `APP_URL`.
-- On the first production start with an empty database, set `ADMIN_INITIAL_EMAIL` and a unique `ADMIN_INITIAL_PASSWORD` of at least 12 characters. Remove both bootstrap variables after the account is created. Existing databases with known demo passwords are refused at startup until those passwords are changed.
+- Production uses Supabase Postgres via `DATABASE_URL`; use the Transaction Pooler connection string for Vercel serverless functions and keep it private. Apply `server/migrations/001_initial_schema.sql` once in the Supabase SQL Editor before deploying.
+- Set `NODE_ENV=production`, `APP_URL` to the public HTTPS origin, and `DATABASE_URL` in the Vercel project's Production environment. Production startup refuses a missing or non-HTTPS `APP_URL`.
+- Set the Vercel project Root Directory to the repository root (not `client`) so both `api/` functions and `client/dist` are included. `vercel.json` supplies the build, static output, and SPA fallback configuration.
+- On the first start with an empty users table, set `ADMIN_INITIAL_USERNAME`, `ADMIN_INITIAL_EMAIL`, and a unique `ADMIN_INITIAL_PASSWORD` of at least 12 characters. These bootstrap values are only used to create the initial admin account; existing users are not modified.
 - Set SMTP values (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`) as private hosting environment variables. Production ignores SMTP values submitted through the Admin Settings form.
-- Login, reset requests, and reset submissions have per-process IP throttles. The app records request method, path, status, user ID and client IP for 180 days; do not log request bodies or tokens. For multi-instance hosting, configure equivalent shared rate limits and central log retention at the hosting layer.
-- Replace demo accounts, review administrator access, and provide users with an organisation-specific privacy notice and contact for privacy requests before entering real personal data. The notice should describe the data collected (including driver contact/license information), purposes, retention, access, sharing, and how people can raise requests or grievances.
+- Login, reset requests, and reset submissions have per-process IP throttles. The app records request method, path, status, user ID and client IP for 180 days; do not log request bodies or tokens. Vercel's serverless instances do not share the in-memory throttles, so configure shared rate limits and central log retention at the hosting layer for production.
+- Review administrator access and provide users with an organisation-specific privacy notice and contact for privacy requests before entering real personal data. The notice should describe the data collected (including driver contact/license information), purposes, retention, access, sharing, and how people can raise requests or grievances.
 - Use a security review and applicable legal advice before production. These code changes add safeguards but do not certify compliance with Indian law or government website standards.

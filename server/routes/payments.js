@@ -1,8 +1,8 @@
-const express = require('express');
+const asyncRouter = require('../asyncRouter');
 const { db, todayISO } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
 function computeStatus(amountPaid, totalAmount, explicitStatus) {
@@ -15,9 +15,9 @@ function computeStatus(amountPaid, totalAmount, explicitStatus) {
 }
 
 // GET /api/payments
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const { status, q } = req.query;
-  let rows = db
+  let rows = await db
     .prepare(
       `SELECT p.*, o.order_code
        FROM payments p
@@ -55,7 +55,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/payments
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const {
     client_id,
     order_id,
@@ -78,7 +78,7 @@ router.post('/', (req, res) => {
   let total = Number(total_amount) || 0;
 
   if (oId) {
-    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(oId);
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(oId);
     if (order) {
       if (!cId) cId = order.client_id;
       if (!cName) cName = order.client_name;
@@ -89,7 +89,7 @@ router.post('/', (req, res) => {
       oId = null;
     }
   } else if (cId) {
-    const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(cId);
+    const client = await db.prepare('SELECT * FROM clients WHERE id = ?').get(cId);
     if (client) {
       if (!cName) cName = client.name;
       if (!cPhone) cPhone = client.phone;
@@ -105,7 +105,7 @@ router.post('/', (req, res) => {
   const paid = Math.max(0, Number(amount_paid) || 0);
   const status = computeStatus(paid, total, payment_status);
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO payments (
         client_id, order_id, client_name, phone, site, payment_mode,
@@ -126,7 +126,7 @@ router.post('/', (req, res) => {
       String(notes || '').trim()
     );
 
-  const created = db
+  const created = await db
     .prepare(
       `SELECT p.*, o.order_code FROM payments p LEFT JOIN orders o ON o.id = p.order_id WHERE p.id = ?`
     )
@@ -135,9 +135,9 @@ router.post('/', (req, res) => {
 });
 
 // PUT /api/payments/:id
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Payment record not found.' });
 
   const {
@@ -160,7 +160,7 @@ router.put('/:id', (req, res) => {
     total_amount !== undefined ? Math.max(0, Number(total_amount) || 0) : existing.total_amount;
   const status = computeStatus(paid, total, payment_status);
 
-  db.prepare(
+  await db.prepare(
     `UPDATE payments
      SET client_id = ?, order_id = ?, client_name = ?, phone = ?, site = ?,
          payment_mode = ?, payment_status = ?, amount_paid = ?, total_amount = ?,
@@ -181,7 +181,7 @@ router.put('/:id', (req, res) => {
     id
   );
 
-  const updated = db
+  const updated = await db
     .prepare(
       `SELECT p.*, o.order_code FROM payments p LEFT JOIN orders o ON o.id = p.order_id WHERE p.id = ?`
     )
@@ -190,9 +190,9 @@ router.put('/:id', (req, res) => {
 });
 
 // DELETE /api/payments/:id
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const info = db.prepare('DELETE FROM payments WHERE id = ?').run(id);
+  const info = await db.prepare('DELETE FROM payments WHERE id = ?').run(id);
   if (!info.changes) return res.status(404).json({ error: 'Payment record not found.' });
   res.json({ ok: true });
 });

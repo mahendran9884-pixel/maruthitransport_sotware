@@ -1,13 +1,13 @@
-const express = require('express');
+const asyncRouter = require('../asyncRouter');
 const { db, syncVehicleDriverAssignment } = require('../db');
 const { hashPassword, requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
 // GET /api/drivers
-router.get('/', (req, res) => {
-  const rows = db
+router.get('/', async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT d.*,
               v.vehicle_no,
@@ -28,7 +28,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/drivers
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const { name, license_no, phone, address, vehicle_id, username, email, password } =
     req.body || {};
 
@@ -48,7 +48,7 @@ router.post('/', (req, res) => {
     if (String(password).length < 12) {
       return res.status(400).json({ error: 'Driver password must be at least 12 characters.' });
     }
-    const dupUser = db
+    const dupUser = await db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
       .get(cleanUsername, cleanEmail);
     if (dupUser) {
@@ -56,7 +56,7 @@ router.post('/', (req, res) => {
     }
   }
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO drivers (name, license_no, phone, address, vehicle_id)
        VALUES (?, ?, ?, ?, NULL)`
@@ -71,17 +71,17 @@ router.post('/', (req, res) => {
   const driverId = result.lastInsertRowid;
 
   if (cleanUsername && cleanEmail && password) {
-    db.prepare(
+    await db.prepare(
       `INSERT INTO users (username, email, password_hash, role, name, driver_id)
        VALUES (?, ?, ?, 'driver', ?, ?)`
     ).run(cleanUsername, cleanEmail, hashPassword(password), String(name).trim(), driverId);
   }
 
   if (vehicle_id) {
-    syncVehicleDriverAssignment({ vehicleId: Number(vehicle_id), driverId });
+    await syncVehicleDriverAssignment({ vehicleId: Number(vehicle_id), driverId });
   }
 
-  const created = db
+  const created = await db
     .prepare(
       `SELECT d.*, v.vehicle_no, v.vehicle_model, u.username, u.email
        FROM drivers d
@@ -94,16 +94,16 @@ router.post('/', (req, res) => {
 });
 
 // PUT /api/drivers/:id
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM drivers WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Driver not found.' });
 
   const { name, license_no, phone, address, vehicle_id, username, email, password } =
     req.body || {};
 
   const updatedName = name !== undefined ? String(name).trim() : existing.name;
-  db.prepare(
+  await db.prepare(
     `UPDATE drivers
      SET name = ?, license_no = ?, phone = ?, address = ?
      WHERE id = ?`
@@ -117,13 +117,13 @@ router.put('/:id', (req, res) => {
 
   // Sync driver name to linked records
   if (updatedName !== existing.name) {
-    db.prepare('UPDATE orders SET driver_name = ? WHERE driver_id = ?').run(updatedName, id);
-    db.prepare('UPDATE expenses SET driver_name = ? WHERE driver_id = ?').run(updatedName, id);
-    db.prepare('UPDATE users SET name = ? WHERE driver_id = ?').run(updatedName, id);
+    await db.prepare('UPDATE orders SET driver_name = ? WHERE driver_id = ?').run(updatedName, id);
+    await db.prepare('UPDATE expenses SET driver_name = ? WHERE driver_id = ?').run(updatedName, id);
+    await db.prepare('UPDATE users SET name = ? WHERE driver_id = ?').run(updatedName, id);
   }
 
   // Update or create login credentials
-  const linkedUser = db.prepare('SELECT * FROM users WHERE driver_id = ?').get(id);
+  const linkedUser = await db.prepare('SELECT * FROM users WHERE driver_id = ?').get(id);
   const cleanUsername = username !== undefined ? String(username).trim() : linkedUser?.username || '';
   const cleanEmail = email !== undefined ? String(email).trim() : linkedUser?.email || '';
 
@@ -132,13 +132,13 @@ router.put('/:id', (req, res) => {
       return res.status(400).json({ error: 'Driver password must be at least 12 characters.' });
     }
     if (cleanUsername && cleanEmail) {
-      const dup = db
+      const dup = await db
         .prepare('SELECT id FROM users WHERE (username = ? OR email = ?) AND id != ?')
         .get(cleanUsername, cleanEmail, linkedUser.id);
       if (dup) {
         return res.status(409).json({ error: 'Username or email is already used by another account.' });
       }
-      db.prepare('UPDATE users SET username = ?, email = ?, name = ? WHERE id = ?').run(
+      await db.prepare('UPDATE users SET username = ?, email = ?, name = ? WHERE id = ?').run(
         cleanUsername,
         cleanEmail,
         updatedName,
@@ -146,7 +146,7 @@ router.put('/:id', (req, res) => {
       );
     }
     if (password && String(password).length >= 12) {
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+      await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
         hashPassword(password),
         linkedUser.id
       );
@@ -155,13 +155,13 @@ router.put('/:id', (req, res) => {
     if (String(password).length < 12) {
       return res.status(400).json({ error: 'Driver password must be at least 12 characters.' });
     }
-    const dup = db
+    const dup = await db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
       .get(cleanUsername, cleanEmail);
     if (dup) {
       return res.status(409).json({ error: 'Username or email is already taken.' });
     }
-    db.prepare(
+    await db.prepare(
       `INSERT INTO users (username, email, password_hash, role, name, driver_id)
        VALUES (?, ?, ?, 'driver', ?, ?)`
     ).run(cleanUsername, cleanEmail, hashPassword(password), updatedName, id);
@@ -169,14 +169,14 @@ router.put('/:id', (req, res) => {
 
   if (vehicle_id !== undefined) {
     if (vehicle_id) {
-      syncVehicleDriverAssignment({ vehicleId: Number(vehicle_id), driverId: id });
+      await syncVehicleDriverAssignment({ vehicleId: Number(vehicle_id), driverId: id });
     } else {
-      db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ?').run(id);
-      db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE id = ?').run(id);
+      await db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ?').run(id);
+      await db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE id = ?').run(id);
     }
   }
 
-  const updated = db
+  const updated = await db
     .prepare(
       `SELECT d.*, v.vehicle_no, v.vehicle_model, u.username, u.email
        FROM drivers d
@@ -189,11 +189,11 @@ router.put('/:id', (req, res) => {
 });
 
 // DELETE /api/drivers/:id
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ?').run(id);
-  db.prepare('DELETE FROM users WHERE driver_id = ?').run(id);
-  const info = db.prepare('DELETE FROM drivers WHERE id = ?').run(id);
+  await db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ?').run(id);
+  await db.prepare('DELETE FROM users WHERE driver_id = ?').run(id);
+  const info = await db.prepare('DELETE FROM drivers WHERE id = ?').run(id);
   if (!info.changes) return res.status(404).json({ error: 'Driver not found.' });
   res.json({ ok: true });
 });

@@ -6,16 +6,21 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server/index.js",
+    "test": "node --test",
     "dev:server": "node --watch server/index.js",
-    "dev:client": "npm.cmd --prefix client run dev",
-    "build": "npm.cmd --prefix client run build",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
     "seed": "node server/seed.js",
-    "install:all": "npm.cmd install && npm.cmd --prefix client install"
+    "install:all": "npm install && npm --prefix client install"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "nodemailer": "^6.10.0"
+    "nodemailer": "^11.4.1",
+    "pg": "^8.23.1"
   }
 }

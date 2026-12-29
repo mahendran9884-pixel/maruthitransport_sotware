@@ -1,14 +1,14 @@
-const express = require('express');
+const asyncRouter = require('../asyncRouter');
 const { db, todayISO } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
 // GET /api/expenses
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const { type, vehicle_id, driver_id, q } = req.query;
-  let rows = db.prepare('SELECT * FROM expenses ORDER BY expense_date DESC, id DESC').all();
+  let rows = await db.prepare('SELECT * FROM expenses ORDER BY expense_date DESC, id DESC').all();
 
   if (type && type !== 'All') {
     rows = rows.filter((r) => r.expense_type.toLowerCase() === String(type).toLowerCase());
@@ -47,7 +47,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/expenses
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const { expense_type, amount, expense_date, vehicle_id, driver_id, notes } = req.body || {};
   if (!expense_type || !String(expense_type).trim()) {
     return res.status(400).json({ error: 'Expense type is required.' });
@@ -63,7 +63,7 @@ router.post('/', (req, res) => {
   let driverName = '';
 
   if (vId) {
-    const v = db.prepare('SELECT id, vehicle_no, driver_id FROM vehicles WHERE id = ?').get(vId);
+    const v = await db.prepare('SELECT id, vehicle_no, driver_id FROM vehicles WHERE id = ?').get(vId);
     if (v) {
       vehicleNo = v.vehicle_no;
       if (!dId && v.driver_id) dId = v.driver_id;
@@ -72,12 +72,12 @@ router.post('/', (req, res) => {
     }
   }
   if (dId) {
-    const d = db.prepare('SELECT id, name FROM drivers WHERE id = ?').get(dId);
+    const d = await db.prepare('SELECT id, name FROM drivers WHERE id = ?').get(dId);
     if (d) driverName = d.name;
     else dId = null;
   }
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO expenses (expense_type, amount, expense_date, vehicle_id, vehicle_no, driver_id, driver_name, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -93,14 +93,14 @@ router.post('/', (req, res) => {
       String(notes || '').trim()
     );
 
-  const created = db.prepare('SELECT * FROM expenses WHERE id = ?').get(result.lastInsertRowid);
+  const created = await db.prepare('SELECT * FROM expenses WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json(created);
 });
 
 // PUT /api/expenses/:id
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Expense not found.' });
 
   const { expense_type, amount, expense_date, vehicle_id, driver_id, notes } = req.body || {};
@@ -114,7 +114,7 @@ router.put('/:id', (req, res) => {
     vId = vehicle_id ? Number(vehicle_id) : null;
     vehicleNo = '';
     if (vId) {
-      const v = db.prepare('SELECT id, vehicle_no FROM vehicles WHERE id = ?').get(vId);
+      const v = await db.prepare('SELECT id, vehicle_no FROM vehicles WHERE id = ?').get(vId);
       if (v) vehicleNo = v.vehicle_no;
       else vId = null;
     }
@@ -123,13 +123,13 @@ router.put('/:id', (req, res) => {
     dId = driver_id ? Number(driver_id) : null;
     driverName = '';
     if (dId) {
-      const d = db.prepare('SELECT id, name FROM drivers WHERE id = ?').get(dId);
+      const d = await db.prepare('SELECT id, name FROM drivers WHERE id = ?').get(dId);
       if (d) driverName = d.name;
       else dId = null;
     }
   }
 
-  db.prepare(
+  await db.prepare(
     `UPDATE expenses
      SET expense_type = ?, amount = ?, expense_date = ?, vehicle_id = ?, vehicle_no = ?,
          driver_id = ?, driver_name = ?, notes = ?
@@ -146,14 +146,14 @@ router.put('/:id', (req, res) => {
     id
   );
 
-  const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+  const updated = await db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
   res.json(updated);
 });
 
 // DELETE /api/expenses/:id
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const info = db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+  const info = await db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
   if (!info.changes) return res.status(404).json({ error: 'Expense not found.' });
   res.json({ ok: true });
 });

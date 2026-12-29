@@ -1,8 +1,8 @@
-const express = require('express');
-const { db, getWeekBounds } = require('../db');
+const asyncRouter = require('../asyncRouter');
+const { db, getWeekBounds, withTransaction, usePostgres } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('driver'));
 
 // Helper: ensure user is linked to a driver record
@@ -11,13 +11,13 @@ function getDriverId(req) {
 }
 
 // GET /api/driver/orders
-router.get('/orders', (req, res) => {
+router.get('/orders', async (req, res) => {
   const driverId = getDriverId(req);
   if (!driverId) {
     return res.json({ orders: [], driver: null });
   }
 
-  const driver = db
+  const driver = await db
     .prepare(
       `SELECT d.*, v.vehicle_no, v.vehicle_model
        FROM drivers d
@@ -28,7 +28,7 @@ router.get('/orders', (req, res) => {
 
   // Match orders assigned directly to this driver OR to the driver's currently assigned vehicle
   const orders = driver?.vehicle_id
-    ? db
+    ? await db
         .prepare(
           `SELECT * FROM orders
            WHERE driver_id = ? OR vehicle_id = ?
@@ -37,7 +37,7 @@ router.get('/orders', (req, res) => {
              id DESC`
         )
         .all(driverId, driver.vehicle_id)
-    : db
+    : await db
         .prepare(
           `SELECT * FROM orders
            WHERE driver_id = ?
@@ -59,77 +59,73 @@ router.get('/orders', (req, res) => {
 });
 
 // POST /api/driver/orders/:id/complete-load  (triggered by Slide to Complete ₹500!)
-router.post('/orders/:id/complete-load', (req, res) => {
+router.post('/orders/:id/complete-load', async (req, res) => {
   const driverId = getDriverId(req);
   if (!driverId) {
     return res.status(400).json({ error: 'No driver profile is linked to this login.' });
   }
 
-  const driver = db
+  const driver = await db
     .prepare(
       `SELECT d.*, v.vehicle_no FROM drivers d LEFT JOIN vehicles v ON v.id = d.vehicle_id WHERE d.id = ?`
     )
     .get(driverId);
 
   const orderId = Number(req.params.id);
-  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-  if (!order) return res.status(404).json({ error: 'Order not found.' });
-
-  // Verify this order belongs to this driver or their assigned vehicle
-  const ownsOrder =
-    order.driver_id === driverId || (driver.vehicle_id && order.vehicle_id === driver.vehicle_id);
-  if (!ownsOrder) {
-    return res.status(403).json({ error: 'This order is not assigned to your vehicle.' });
-  }
-
-  if (order.completed_loads >= order.load_count || order.status === 'Completed') {
-    return res.status(400).json({ error: 'All loads for this order are already completed.' });
-  }
-
-  const nextLoadNum = order.completed_loads + 1;
-  const newStatus = nextLoadNum >= order.load_count ? 'Completed' : 'In Progress';
   const { weekStart } = getWeekBounds(new Date());
+  const outcome = await withTransaction(async (tx) => {
+    const order = await tx
+      .prepare(`SELECT * FROM orders WHERE id = ?${usePostgres ? ' FOR UPDATE' : ''}`)
+      .get(orderId);
+    if (!order) return { status: 404, error: 'Order not found.' };
 
-  db.prepare(
-    'UPDATE orders SET completed_loads = ?, status = ?, driver_id = ?, driver_name = ? WHERE id = ?'
-  ).run(nextLoadNum, newStatus, driverId, driver.name, order.id);
+    const ownsOrder =
+      order.driver_id === driverId || (driver.vehicle_id && order.vehicle_id === driver.vehicle_id);
+    if (!ownsOrder) return { status: 403, error: 'This order is not assigned to your vehicle.' };
+    if (order.completed_loads >= order.load_count || order.status === 'Completed') {
+      return { status: 400, error: 'All loads for this order are already completed.' };
+    }
 
-  const compRes = db
-    .prepare(
-      `INSERT INTO load_completions (
-        order_id, order_code, driver_id, driver_name, vehicle_no, client_name,
-        site, material, load_number, salary_amount, week_start
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 500, ?)`
-    )
-    .run(
-      order.id,
-      order.order_code,
-      driverId,
-      driver.name,
-      order.vehicle_no || driver.vehicle_no || '',
-      order.client_name,
-      order.site,
-      order.material,
-      nextLoadNum,
-      weekStart
-    );
+    const nextLoadNum = order.completed_loads + 1;
+    const newStatus = nextLoadNum >= order.load_count ? 'Completed' : 'In Progress';
+    await tx.prepare(
+      'UPDATE orders SET completed_loads = ?, status = ?, driver_id = ?, driver_name = ? WHERE id = ?'
+    ).run(nextLoadNum, newStatus, driverId, driver.name, order.id);
 
-  const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
-  const completion = db
-    .prepare('SELECT * FROM load_completions WHERE id = ?')
-    .get(compRes.lastInsertRowid);
+    const compRes = await tx
+      .prepare(
+        `INSERT INTO load_completions (
+          order_id, order_code, driver_id, driver_name, vehicle_no, client_name,
+          site, material, load_number, salary_amount, week_start
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 500, ?)`
+      )
+      .run(
+        order.id,
+        order.order_code,
+        driverId,
+        driver.name,
+        order.vehicle_no || driver.vehicle_no || '',
+        order.client_name,
+        order.site,
+        order.material,
+        nextLoadNum,
+        weekStart
+      );
 
-  res.json({
-    ok: true,
-    salaryAdded: 500,
-    order: updatedOrder,
-    completion,
-    message: `Load ${nextLoadNum}/${order.load_count} completed! ₹500 added to your weekly salary.`,
+    return {
+      ok: true,
+      salaryAdded: 500,
+      order: await tx.prepare('SELECT * FROM orders WHERE id = ?').get(order.id),
+      completion: await tx.prepare('SELECT * FROM load_completions WHERE id = ?').get(compRes.lastInsertRowid),
+      message: `Load ${nextLoadNum}/${order.load_count} completed! ₹500 added to your weekly salary.`,
+    };
   });
+  if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
+  res.json(outcome);
 });
 
 // GET /api/driver/payments
-router.get('/payments', (req, res) => {
+router.get('/payments', async (req, res) => {
   const driverId = getDriverId(req);
   if (!driverId) {
     return res.json({
@@ -139,7 +135,7 @@ router.get('/payments', (req, res) => {
     });
   }
 
-  const completions = db
+  const completions = await db
     .prepare(
       `SELECT * FROM load_completions
        WHERE driver_id = ?
@@ -166,7 +162,7 @@ router.get('/payments', (req, res) => {
 
     if (!weekMap[c.week_start]) {
       const wb = getWeekBounds(`${c.week_start}T00:00:00`);
-      const payout = db
+      const payout = await db
         .prepare('SELECT * FROM driver_salary_payouts WHERE driver_id = ? AND week_start = ?')
         .get(driverId, c.week_start);
       weekMap[c.week_start] = {

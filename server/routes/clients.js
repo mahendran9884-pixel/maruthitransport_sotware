@@ -1,14 +1,14 @@
-const express = require('express');
+const asyncRouter = require('../asyncRouter');
 const { db, todayISO } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
 // GET /api/clients
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT c.*,
         COALESCE((SELECT SUM(p.amount_paid) FROM payments p WHERE p.client_id = c.id), 0) AS amount_paid_total,
@@ -32,7 +32,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/clients
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const { name, phone, site, material, total_loads, amount_per_load, total_amount, date, notes } =
     req.body || {};
   if (!name || !String(name).trim()) {
@@ -45,7 +45,7 @@ router.post('/', (req, res) => {
       ? Number(total_amount)
       : loads * perLoad;
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO clients (name, phone, site, material, total_loads, amount_per_load, total_amount, date, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -62,14 +62,14 @@ router.post('/', (req, res) => {
       String(notes || '').trim()
     );
 
-  const created = db.prepare('SELECT * FROM clients WHERE id = ?').get(result.lastInsertRowid);
+  const created = await db.prepare('SELECT * FROM clients WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json(created);
 });
 
 // PUT /api/clients/:id
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Client not found.' });
 
   const { name, phone, site, material, total_loads, amount_per_load, total_amount, date, notes } =
@@ -82,7 +82,7 @@ router.put('/:id', (req, res) => {
       ? Number(total_amount) || loads * perLoad
       : loads * perLoad;
 
-  db.prepare(
+  await db.prepare(
     `UPDATE clients
      SET name = ?, phone = ?, site = ?, material = ?, total_loads = ?,
          amount_per_load = ?, total_amount = ?, date = ?, notes = ?
@@ -100,14 +100,14 @@ router.put('/:id', (req, res) => {
     id
   );
 
-  const updated = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
+  const updated = await db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
   res.json(updated);
 });
 
 // DELETE /api/clients/:id
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const info = db.prepare('DELETE FROM clients WHERE id = ?').run(id);
+  const info = await db.prepare('DELETE FROM clients WHERE id = ?').run(id);
   if (!info.changes) return res.status(404).json({ error: 'Client not found.' });
   res.json({ ok: true });
 });

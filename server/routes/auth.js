@@ -1,4 +1,4 @@
-const express = require('express');
+const asyncRouter = require('../asyncRouter');
 const { db, getSetting, setSetting } = require('../db');
 const {
   hashPassword,
@@ -13,7 +13,7 @@ const {
 } = require('../auth');
 const { getSmtpConfig, sendPasswordResetEmail } = require('../email');
 
-const router = express.Router();
+const router = asyncRouter();
 
 const attempts = new Map();
 function rateLimit(limit, windowMs) {
@@ -40,13 +40,13 @@ function rateLimit(limit, windowMs) {
 }
 
 // POST /api/auth/login
-router.post('/login', rateLimit(10, 15 * 60 * 1000), (req, res) => {
+router.post('/login', rateLimit(10, 15 * 60 * 1000), async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
     return res.status(400).json({ error: 'Username and password are required.' });
   }
 
-  const user = db
+  const user = await db
     .prepare(
       `SELECT u.*, d.phone, d.vehicle_id, v.vehicle_no
        FROM users u
@@ -60,7 +60,7 @@ router.post('/login', rateLimit(10, 15 * 60 * 1000), (req, res) => {
     return res.status(401).json({ error: 'Invalid username or password.' });
   }
 
-  const { token, expiresAt } = createSession(user.id);
+  const { token, expiresAt } = await createSession(user.id);
   res.json({
     token,
     expiresAt,
@@ -69,8 +69,8 @@ router.post('/login', rateLimit(10, 15 * 60 * 1000), (req, res) => {
 });
 
 // POST /api/auth/logout
-router.post('/logout', requireAuth, (req, res) => {
-  deleteSession(req.token);
+router.post('/logout', requireAuth, async (req, res) => {
+  await deleteSession(req.token);
   res.json({ ok: true });
 });
 
@@ -87,13 +87,13 @@ router.post('/forgot-password', rateLimit(5, 15 * 60 * 1000), async (req, res) =
     return res.status(400).json({ error: 'Please enter your registered username or email.' });
   }
 
-  const user = db
+  const user = await db
     .prepare('SELECT id, username, email, name FROM users WHERE username = ? OR email = ?')
     .get(identifier, identifier);
 
   if (!user) return res.json({ ok: true, message: 'If the account exists, reset instructions will be sent to its registered email.' });
 
-  const { rawToken, expiresAt } = createPasswordResetToken(user.id);
+  const { rawToken, expiresAt } = await createPasswordResetToken(user.id);
   const origin =
     process.env.APP_URL ||
     req.headers.origin ||
@@ -139,7 +139,7 @@ router.post('/forgot-password', rateLimit(5, 15 * 60 * 1000), async (req, res) =
 });
 
 // POST /api/auth/reset-password
-router.post('/reset-password', rateLimit(10, 15 * 60 * 1000), (req, res) => {
+router.post('/reset-password', rateLimit(10, 15 * 60 * 1000), async (req, res) => {
   const { token, newPassword } = req.body || {};
   if (!token || !newPassword) {
     return res.status(400).json({ error: 'Reset token and new password are required.' });
@@ -149,7 +149,7 @@ router.post('/reset-password', rateLimit(10, 15 * 60 * 1000), (req, res) => {
   }
 
   const tokenHash = sha256(String(token).trim());
-  const record = db
+  const record = await db
     .prepare(
       `SELECT pr.id, pr.user_id, pr.expires_at, pr.used_at, u.username, u.email
        FROM password_resets pr
@@ -168,15 +168,15 @@ router.post('/reset-password', rateLimit(10, 15 * 60 * 1000), (req, res) => {
     return res.status(400).json({ error: 'This password reset link has expired. Please request a new one.' });
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
     hashPassword(newPassword),
     record.user_id
   );
-  db.prepare("UPDATE password_resets SET used_at = datetime('now', 'localtime') WHERE id = ?").run(
+  await db.prepare("UPDATE password_resets SET used_at = datetime('now', 'localtime') WHERE id = ?").run(
     record.id
   );
   // Invalidate existing sessions for security
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(record.user_id);
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(record.user_id);
 
   res.json({
     ok: true,
@@ -186,27 +186,27 @@ router.post('/reset-password', rateLimit(10, 15 * 60 * 1000), (req, res) => {
 });
 
 // POST /api/auth/change-password
-router.post('/change-password', requireAuth, (req, res) => {
+router.post('/change-password', requireAuth, async (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
   if (!currentPassword || !newPassword || String(newPassword).length < 12) {
     return res.status(400).json({ error: 'Provide your current password and a new password (minimum 12 characters).' });
   }
-  const user = db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(req.user.id);
+  const user = await db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(req.user.id);
   if (!user || !verifyPassword(currentPassword, user.password_hash)) {
     return res.status(400).json({ error: 'Current password is incorrect.' });
   }
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
     hashPassword(newPassword),
     req.user.id
   );
-  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(req.user.id, req.token);
+  await db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(req.user.id, req.token);
   res.json({ ok: true, message: 'Password changed successfully.' });
 });
 
 // GET /api/auth/settings (admin only)
-router.get('/settings', requireAuth, requireRole('admin'), (req, res) => {
-  const smtp = getSmtpConfig();
-  const outbox = db
+router.get('/settings', requireAuth, requireRole('admin'), async (req, res) => {
+  const smtp = await getSmtpConfig();
+  const outbox = await db
     .prepare(
       `SELECT id, to_email, username, subject,
               CASE WHEN ? = 'production' THEN NULL ELSE reset_url END AS reset_url,
@@ -233,24 +233,24 @@ router.get('/settings', requireAuth, requireRole('admin'), (req, res) => {
 });
 
 // PUT /api/auth/settings (admin only)
-router.put('/settings', requireAuth, requireRole('admin'), (req, res) => {
+router.put('/settings', requireAuth, requireRole('admin'), async (req, res) => {
   const { smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, smtp_from, admin_email } =
     req.body || {};
-  if (process.env.NODE_ENV !== 'production' && smtp_host !== undefined) setSetting('smtp_host', smtp_host.trim());
-  if (process.env.NODE_ENV !== 'production' && smtp_port !== undefined) setSetting('smtp_port', String(smtp_port || 587));
-  if (process.env.NODE_ENV !== 'production' && smtp_secure !== undefined) setSetting('smtp_secure', smtp_secure ? 'true' : 'false');
-  if (process.env.NODE_ENV !== 'production' && smtp_user !== undefined) setSetting('smtp_user', smtp_user.trim());
-  if (process.env.NODE_ENV !== 'production' && smtp_pass !== undefined && smtp_pass !== '') setSetting('smtp_pass', smtp_pass);
-  if (process.env.NODE_ENV !== 'production' && smtp_from !== undefined) setSetting('smtp_from', smtp_from.trim());
+  if (process.env.NODE_ENV !== 'production' && smtp_host !== undefined) await setSetting('smtp_host', smtp_host.trim());
+  if (process.env.NODE_ENV !== 'production' && smtp_port !== undefined) await setSetting('smtp_port', String(smtp_port || 587));
+  if (process.env.NODE_ENV !== 'production' && smtp_secure !== undefined) await setSetting('smtp_secure', smtp_secure ? 'true' : 'false');
+  if (process.env.NODE_ENV !== 'production' && smtp_user !== undefined) await setSetting('smtp_user', smtp_user.trim());
+  if (process.env.NODE_ENV !== 'production' && smtp_pass !== undefined && smtp_pass !== '') await setSetting('smtp_pass', smtp_pass);
+  if (process.env.NODE_ENV !== 'production' && smtp_from !== undefined) await setSetting('smtp_from', smtp_from.trim());
 
   if (admin_email !== undefined && admin_email.trim()) {
-    const existing = db
+    const existing = await db
       .prepare('SELECT id FROM users WHERE email = ? AND id != ?')
       .get(admin_email.trim(), req.user.id);
     if (existing) {
       return res.status(400).json({ error: 'That email is already registered to another account.' });
     }
-    db.prepare('UPDATE users SET email = ? WHERE id = ?').run(admin_email.trim(), req.user.id);
+    await db.prepare('UPDATE users SET email = ? WHERE id = ?').run(admin_email.trim(), req.user.id);
   }
 
   res.json({ ok: true, message: 'Settings saved successfully.' });

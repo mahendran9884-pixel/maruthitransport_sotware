@@ -1,19 +1,104 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
+const { toPostgresSql } = require('./sqlDialect');
 
 const DATA_DIR = path.join(__dirname, 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_PATH = process.env.SQLITE_DB_PATH || path.join(DATA_DIR, 'maruthi_transport.db');
+if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
+  throw new Error('Production requires DATABASE_URL for the Supabase Postgres database.');
+}
+const usePostgres = Boolean(process.env.DATABASE_URL);
+
+let db;
+let pool;
+
+function createPostgresDb(queryable) {
+  return {
+    prepare(sql) {
+      const query = toPostgresSql(sql);
+      return {
+        async all(...params) {
+          const result = await queryable.query(query, params);
+          return result.rows;
+        },
+        async get(...params) {
+          const result = await queryable.query(query, params);
+          return result.rows[0];
+        },
+        async run(...params) {
+          const insertTable = query.match(/^\s*INSERT\s+INTO\s+([a-z_]+)/i)?.[1];
+          const hasId = insertTable && !['sessions', 'settings'].includes(insertTable.toLowerCase());
+          const statement = hasId && !/\bRETURNING\b/i.test(query)
+            ? `${query.trim().replace(/;$/, '')} RETURNING id`
+            : query;
+          const result = await queryable.query(statement, params);
+          return {
+            changes: result.rowCount,
+            lastInsertRowid: result.rows[0]?.id,
+          };
+        },
+      };
+    },
+  };
 }
 
-const DB_PATH = path.join(DATA_DIR, 'maruthi_transport.db');
-const db = new DatabaseSync(DB_PATH);
+if (usePostgres) {
+  const { Pool } = require('pg');
+  pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: 1,
+    connectionTimeoutMillis: 10000,
+    idleTimeoutMillis: 30000,
+  });
 
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+  db = createPostgresDb(pool);
+} else {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  db = new DatabaseSync(DB_PATH);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+}
+
+async function withTransaction(callback) {
+  if (!usePostgres) return callback(db);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await callback(createPostgresDb(client));
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 function initSchema() {
+  if (usePostgres) {
+    const requiredTables = [
+      'users', 'sessions', 'request_audit_logs', 'password_resets', 'email_outbox',
+      'settings', 'drivers', 'vehicles', 'clients', 'orders', 'load_completions',
+      'payments', 'expenses', 'driver_salary_payouts',
+    ];
+    return pool
+      .query(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1)",
+        [requiredTables]
+      )
+      .then((result) => {
+        const present = new Set(result.rows.map((row) => row.tablename));
+        const missing = requiredTables.filter((table) => !present.has(table));
+        if (missing.length) {
+          throw new Error(`Supabase database schema is incomplete (${missing.join(', ')}). Apply server/migrations/001_initial_schema.sql in the Supabase SQL Editor.`);
+        }
+      });
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -214,15 +299,17 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
     CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(payment_date);
   `);
+  return Promise.resolve();
 }
 
-function getSetting(key, fallback = '') {
+async function getSetting(key, fallback = '') {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
-  return row ? row.value : fallback;
+  const setting = await row;
+  return setting ? setting.value : fallback;
 }
 
-function setSetting(key, value) {
-  db.prepare(
+async function setSetting(key, value) {
+  await db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   ).run(key, String(value ?? ''));
 }
@@ -253,8 +340,12 @@ function todayISO() {
   ).padStart(2, '0')}`;
 }
 
-function nextOrderCode() {
-  const rows = db.prepare("SELECT order_code FROM orders WHERE order_code LIKE 'MT-%'").all();
+async function nextOrderCode() {
+  if (usePostgres) {
+    const result = await pool.query("SELECT 'MT-' || nextval('order_code_seq')::text AS order_code");
+    return result.rows[0].order_code;
+  }
+  const rows = await db.prepare("SELECT order_code FROM orders WHERE order_code LIKE 'MT-%'").all();
   let maxNum = 1000;
   for (const r of rows) {
     const num = parseInt(String(r.order_code).replace('MT-', ''), 10);
@@ -263,35 +354,35 @@ function nextOrderCode() {
   return `MT-${maxNum + 1}`;
 }
 
-function syncVehicleDriverAssignment({ vehicleId, driverId }) {
+async function syncVehicleDriverAssignment({ vehicleId, driverId }) {
   const vId = vehicleId ? Number(vehicleId) : null;
   const dId = driverId ? Number(driverId) : null;
 
   if (vId) {
-    const prevVehicle = db.prepare('SELECT driver_id FROM vehicles WHERE id = ?').get(vId);
+    const prevVehicle = await db.prepare('SELECT driver_id FROM vehicles WHERE id = ?').get(vId);
     if (prevVehicle && prevVehicle.driver_id && prevVehicle.driver_id !== dId) {
-      db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE id = ? AND vehicle_id = ?').run(
+      await db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE id = ? AND vehicle_id = ?').run(
         prevVehicle.driver_id,
         vId
       );
     }
     if (dId) {
-      db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ? AND id != ?').run(
+      await db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ? AND id != ?').run(
         dId,
         vId
       );
-      db.prepare('UPDATE vehicles SET driver_id = ? WHERE id = ?').run(dId, vId);
-      db.prepare('UPDATE drivers SET vehicle_id = ? WHERE id = ?').run(vId, dId);
+      await db.prepare('UPDATE vehicles SET driver_id = ? WHERE id = ?').run(dId, vId);
+      await db.prepare('UPDATE drivers SET vehicle_id = ? WHERE id = ?').run(vId, dId);
     } else {
-      db.prepare('UPDATE vehicles SET driver_id = NULL WHERE id = ?').run(vId);
+      await db.prepare('UPDATE vehicles SET driver_id = NULL WHERE id = ?').run(vId);
     }
   } else if (dId) {
-    db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ?').run(dId);
-    db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE id = ?').run(dId);
+    await db.prepare('UPDATE vehicles SET driver_id = NULL WHERE driver_id = ?').run(dId);
+    await db.prepare('UPDATE drivers SET vehicle_id = NULL WHERE id = ?').run(dId);
   }
 }
 
-initSchema();
+if (!usePostgres) initSchema();
 
 module.exports = {
   db,
@@ -303,4 +394,6 @@ module.exports = {
   todayISO,
   nextOrderCode,
   syncVehicleDriverAssignment,
+  usePostgres,
+  withTransaction,
 };

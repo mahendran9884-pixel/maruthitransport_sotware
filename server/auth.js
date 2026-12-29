@@ -18,10 +18,10 @@ function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, keyBuf);
 }
 
-function createSession(userId) {
+async function createSession(userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + SESSION_HOURS * 60 * 60 * 1000).toISOString();
-  db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(
+  await db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(
     token,
     userId,
     expiresAt
@@ -29,9 +29,9 @@ function createSession(userId) {
   return { token, expiresAt };
 }
 
-function deleteSession(token) {
+async function deleteSession(token) {
   if (token) {
-    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
   }
 }
 
@@ -58,12 +58,12 @@ function extractToken(req) {
   return req.headers['x-auth-token'] || null;
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const token = extractToken(req);
   if (!token) {
     return res.status(401).json({ error: 'Authentication required. Please log in.' });
   }
-  const session = db
+  const session = await db
     .prepare(
       `SELECT s.token, s.expires_at, u.id, u.username, u.email, u.role, u.name, u.driver_id,
               d.phone, d.vehicle_id, v.vehicle_no
@@ -79,7 +79,7 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });
   }
   if (new Date(session.expires_at).getTime() < Date.now()) {
-    deleteSession(token);
+    await deleteSession(token);
     return res.status(401).json({ error: 'Session expired. Please log in again.' });
   }
 
@@ -101,12 +101,12 @@ function sha256(str) {
   return crypto.createHash('sha256').update(String(str)).digest('hex');
 }
 
-function createPasswordResetToken(userId) {
-  db.prepare('DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL').run(userId);
+async function createPasswordResetToken(userId) {
+  await db.prepare('DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL').run(userId);
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = sha256(rawToken);
   const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-  db.prepare(
+  await db.prepare(
     'INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?, ?, ?)'
   ).run(userId, tokenHash, expiresAt);
   return { rawToken, expiresAt };

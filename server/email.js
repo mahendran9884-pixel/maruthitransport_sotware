@@ -7,18 +7,25 @@ function escapeHtml(value) {
   })[character]);
 }
 
-function getSmtpConfig() {
+async function getSmtpConfig() {
   const envOnly = process.env.NODE_ENV === 'production';
   const value = (envName, fallback) => envOnly
     ? (process.env[envName] ?? fallback)
     : getSetting(envName.toLowerCase(), process.env[envName] ?? fallback);
-  const host = String(value('SMTP_HOST', '')).trim();
-  const port = Number(value('SMTP_PORT', '587')) || 587;
-  const secureSetting = value('SMTP_SECURE', 'false');
+  const [hostValue, portValue, secureSetting, userValue, passValue, fromValue] = await Promise.all([
+    value('SMTP_HOST', ''),
+    value('SMTP_PORT', '587'),
+    value('SMTP_SECURE', 'false'),
+    value('SMTP_USER', ''),
+    value('SMTP_PASS', ''),
+    value('SMTP_FROM', 'Maruthi Transport <no-reply@maruthitransport.com>'),
+  ]);
+  const host = String(hostValue).trim();
+  const port = Number(portValue) || 587;
   const secure = String(secureSetting) === 'true' || port === 465;
-  const user = String(value('SMTP_USER', '')).trim();
-  const pass = String(value('SMTP_PASS', ''));
-  const from = String(value('SMTP_FROM', 'Maruthi Transport <no-reply@maruthitransport.com>')).trim();
+  const user = String(userValue).trim();
+  const pass = String(passValue);
+  const from = String(fromValue).trim();
 
   return {
     configured: Boolean(host && user && pass),
@@ -66,7 +73,7 @@ function buildResetEmailHtml({ name, username, resetUrl }) {
 async function sendPasswordResetEmail({ toEmail, name, username, resetUrl }) {
   const subject = 'Reset your Maruthi Transport password';
   const html = buildResetEmailHtml({ name, username, resetUrl });
-  const smtp = getSmtpConfig();
+  const smtp = await getSmtpConfig();
 
   if (smtp.configured) {
     try {
@@ -86,7 +93,7 @@ async function sendPasswordResetEmail({ toEmail, name, username, resetUrl }) {
         html,
         text: `Hello ${name || username},\n\nReset your Maruthi Transport password using this link (expires in 30 minutes):\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
       });
-      db.prepare(
+      await db.prepare(
         `INSERT INTO email_outbox (to_email, username, subject, html, reset_url, delivery_mode, status)
          VALUES (?, ?, ?, ?, ?, 'smtp', 'sent')`
       ).run(toEmail, username, subject,
@@ -94,7 +101,7 @@ async function sendPasswordResetEmail({ toEmail, name, username, resetUrl }) {
         process.env.NODE_ENV === 'production' ? null : resetUrl);
       return { delivered: true, mode: 'smtp', resetUrl };
     } catch (err) {
-      db.prepare(
+      await db.prepare(
         `INSERT INTO email_outbox (to_email, username, subject, html, reset_url, delivery_mode, status, error)
          VALUES (?, ?, ?, ?, ?, 'smtp', 'failed', ?)`
       ).run(toEmail, username, subject,
@@ -105,7 +112,7 @@ async function sendPasswordResetEmail({ toEmail, name, username, resetUrl }) {
     }
   }
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO email_outbox (to_email, username, subject, html, reset_url, delivery_mode, status)
      VALUES (?, ?, ?, ?, ?, 'outbox', 'preview')`
   ).run(toEmail, username, subject,

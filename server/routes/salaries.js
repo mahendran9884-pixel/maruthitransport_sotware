@@ -1,17 +1,17 @@
-const express = require('express');
-const { db, getWeekBounds, todayISO } = require('../db');
+const asyncRouter = require('../asyncRouter');
+const { db, getWeekBounds, todayISO, withTransaction } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
 // GET /api/salaries?weekStart=YYYY-MM-DD
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const { weekStart: requestedWeek } = req.query;
   const bounds = requestedWeek ? getWeekBounds(`${requestedWeek}T00:00:00`) : getWeekBounds();
   const { weekStart, weekEnd } = bounds;
 
-  const drivers = db
+  const drivers = await db
     .prepare(
       `SELECT d.id, d.name, d.phone, d.license_no, v.vehicle_no
        FROM drivers d
@@ -20,8 +20,8 @@ router.get('/', (req, res) => {
     )
     .all();
 
-  const report = drivers.map((driver) => {
-    const loads = db
+  const report = await Promise.all(drivers.map(async (driver) => {
+    const loads = await db
       .prepare(
         `SELECT * FROM load_completions
          WHERE driver_id = ? AND week_start = ?
@@ -36,7 +36,7 @@ router.get('/', (req, res) => {
       .reduce((s, l) => s + Number(l.salary_amount || 500), 0);
     const unpaidSalary = totalSalary - paidSalary;
 
-    const payout = db
+    const payout = await db
       .prepare('SELECT * FROM driver_salary_payouts WHERE driver_id = ? AND week_start = ?')
       .get(driver.id, weekStart);
 
@@ -64,10 +64,10 @@ router.get('/', (req, res) => {
       paid_date: payout?.paid_date || '',
       loads,
     };
-  });
+  }));
 
   // Also include recent weekly history across all weeks
-  const weeklyHistory = db
+  const weeklyHistory = await db
     .prepare(
       `SELECT week_start,
               COUNT(*) AS total_loads,
@@ -96,7 +96,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/salaries/mark-paid
-router.post('/mark-paid', (req, res) => {
+router.post('/mark-paid', async (req, res) => {
   const { driver_id, week_start, payment_mode, notes } = req.body || {};
   const dId = Number(driver_id);
   if (!dId || !week_start) {
@@ -104,46 +104,47 @@ router.post('/mark-paid', (req, res) => {
   }
 
   const bounds = getWeekBounds(`${week_start}T00:00:00`);
-  const loads = db
-    .prepare('SELECT * FROM load_completions WHERE driver_id = ? AND week_start = ?')
-    .all(dId, bounds.weekStart);
+  const outcome = await withTransaction(async (tx) => {
+    const loads = await tx
+      .prepare('SELECT * FROM load_completions WHERE driver_id = ? AND week_start = ?')
+      .all(dId, bounds.weekStart);
+    if (loads.length === 0) {
+      return { error: 'No completed loads found for this driver in this week.' };
+    }
 
-  if (loads.length === 0) {
-    return res.status(400).json({ error: 'No completed loads found for this driver in this week.' });
-  }
-
-  const paidDate = todayISO();
-  const totalAmount = loads.reduce((s, l) => s + Number(l.salary_amount || 500), 0);
-
-  db.prepare(
-    'UPDATE load_completions SET salary_paid = 1, paid_at = ? WHERE driver_id = ? AND week_start = ?'
-  ).run(paidDate, dId, bounds.weekStart);
-
-  db.prepare(
-    `INSERT INTO driver_salary_payouts (
-      driver_id, week_start, week_end, loads_count, amount_per_load,
-      total_amount, paid_amount, status, payment_mode, paid_date, notes
-    ) VALUES (?, ?, ?, ?, 500, ?, ?, 'Paid', ?, ?, ?)
-    ON CONFLICT(driver_id, week_start) DO UPDATE SET
-      loads_count = excluded.loads_count,
-      total_amount = excluded.total_amount,
-      paid_amount = excluded.paid_amount,
-      status = 'Paid',
-      payment_mode = excluded.payment_mode,
-      paid_date = excluded.paid_date,
-      notes = excluded.notes`
-  ).run(
-    dId,
-    bounds.weekStart,
-    bounds.weekEnd,
-    loads.length,
-    totalAmount,
-    totalAmount,
-    String(payment_mode || 'Cash').trim(),
-    paidDate,
-    String(notes || '').trim()
-  );
-
+    const paidDate = todayISO();
+    const totalAmount = loads.reduce((sum, load) => sum + Number(load.salary_amount || 500), 0);
+    await tx.prepare(
+      'UPDATE load_completions SET salary_paid = 1, paid_at = ? WHERE driver_id = ? AND week_start = ?'
+    ).run(paidDate, dId, bounds.weekStart);
+    await tx.prepare(
+      `INSERT INTO driver_salary_payouts (
+        driver_id, week_start, week_end, loads_count, amount_per_load,
+        total_amount, paid_amount, status, payment_mode, paid_date, notes
+      ) VALUES (?, ?, ?, ?, 500, ?, ?, 'Paid', ?, ?, ?)
+      ON CONFLICT(driver_id, week_start) DO UPDATE SET
+        loads_count = excluded.loads_count,
+        total_amount = excluded.total_amount,
+        paid_amount = excluded.paid_amount,
+        status = 'Paid',
+        payment_mode = excluded.payment_mode,
+        paid_date = excluded.paid_date,
+        notes = excluded.notes`
+    ).run(
+      dId,
+      bounds.weekStart,
+      bounds.weekEnd,
+      loads.length,
+      totalAmount,
+      totalAmount,
+      String(payment_mode || 'Cash').trim(),
+      paidDate,
+      String(notes || '').trim()
+    );
+    return { totalAmount };
+  });
+  if (outcome.error) return res.status(400).json({ error: outcome.error });
+  const { totalAmount } = outcome;
   res.json({ ok: true, message: `Marked ₹${totalAmount.toLocaleString('en-IN')} as paid.` });
 });
 

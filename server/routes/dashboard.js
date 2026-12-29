@@ -1,8 +1,8 @@
-const express = require('express');
+const asyncRouter = require('../asyncRouter');
 const { db } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
 function daysUntil(dateStr) {
@@ -14,9 +14,9 @@ function daysUntil(dateStr) {
   return Math.ceil((target - today) / (1000 * 60 * 60 * 24));
 }
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   // Revenue: total order value + collected payments
-  const orderTotals = db
+  const orderTotals = await db
     .prepare(
       `SELECT
         COUNT(*) AS total_orders,
@@ -29,7 +29,7 @@ router.get('/', (req, res) => {
     )
     .get();
 
-  const paymentTotals = db
+  const paymentTotals = await db
     .prepare(
       `SELECT
         COALESCE(SUM(amount_paid), 0) AS total_collected,
@@ -38,11 +38,11 @@ router.get('/', (req, res) => {
     )
     .get();
 
-  const expenseTotals = db
+  const expenseTotals = await db
     .prepare('SELECT COALESCE(SUM(amount), 0) AS total_operating_expenses FROM expenses')
     .get();
 
-  const salaryTotals = db
+  const salaryTotals = await db
     .prepare(
       `SELECT
         COALESCE(SUM(salary_amount), 0) AS total_driver_salaries,
@@ -59,7 +59,7 @@ router.get('/', (req, res) => {
   const netProfit = revenue - totalExpenses;
 
   // Expenses breakdown by type (for pie chart)
-  const expByType = db
+  const expByType = await db
     .prepare(
       `SELECT expense_type AS name, COALESCE(SUM(amount), 0) AS value
        FROM expenses
@@ -73,7 +73,7 @@ router.get('/', (req, res) => {
   }
 
   // Material breakdown (for pie/bar chart)
-  const materials = db
+  const materials = await db
     .prepare(
       `SELECT material AS name, COALESCE(SUM(load_count), 0) AS loads, COALESCE(SUM(total_amount), 0) AS revenue
        FROM orders
@@ -84,7 +84,7 @@ router.get('/', (req, res) => {
     .all();
 
   // Order status counts
-  const orderStatus = db
+  const orderStatus = await db
     .prepare(
       `SELECT status AS name, COUNT(*) AS value
        FROM orders
@@ -93,7 +93,7 @@ router.get('/', (req, res) => {
     .all();
 
   // Expiring vehicle documents (expired or <= 30 days)
-  const vehicles = db.prepare('SELECT * FROM vehicles ORDER BY vehicle_no').all();
+  const vehicles = await db.prepare('SELECT * FROM vehicles ORDER BY vehicle_no').all();
   const docFields = [
     { key: 'fitness_expiry', label: 'Fitness' },
     { key: 'pollution_expiry', label: 'Pollution' },
@@ -121,13 +121,13 @@ router.get('/', (req, res) => {
 
   // Counts
   const counts = {
-    clients: db.prepare('SELECT COUNT(*) AS c FROM clients').get().c,
+    clients: (await db.prepare('SELECT COUNT(*) AS c FROM clients').get()).c,
     vehicles: vehicles.length,
-    drivers: db.prepare('SELECT COUNT(*) AS c FROM drivers').get().c,
+    drivers: (await db.prepare('SELECT COUNT(*) AS c FROM drivers').get()).c,
   };
 
   // Recent orders & recent completions
-  const recentOrders = db
+  const recentOrders = await db
     .prepare(
       `SELECT id, order_code, client_name, site, material, vehicle_no, driver_name,
               load_count, completed_loads, total_amount, status, order_date
@@ -137,7 +137,7 @@ router.get('/', (req, res) => {
     )
     .all();
 
-  const recentCompletions = db
+  const recentCompletions = await db
     .prepare(
       `SELECT id, order_code, driver_name, vehicle_no, client_name, material, load_number,
               salary_amount, completed_at

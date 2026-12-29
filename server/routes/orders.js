@@ -1,18 +1,18 @@
-const express = require('express');
-const { db, todayISO, nextOrderCode, getWeekBounds } = require('../db');
+const asyncRouter = require('../asyncRouter');
+const { db, todayISO, nextOrderCode, getWeekBounds, withTransaction, usePostgres } = require('../db');
 const { requireAuth, requireRole } = require('../auth');
 
-const router = express.Router();
+const router = asyncRouter();
 router.use(requireAuth, requireRole('admin'));
 
-function resolveVehicleAndDriver(vehicle_id, driver_id) {
+async function resolveVehicleAndDriver(vehicle_id, driver_id) {
   let vId = vehicle_id ? Number(vehicle_id) : null;
   let dId = driver_id ? Number(driver_id) : null;
   let vehicleNo = '';
   let driverName = '';
 
   if (vId) {
-    const v = db.prepare('SELECT id, vehicle_no, driver_id FROM vehicles WHERE id = ?').get(vId);
+    const v = await db.prepare('SELECT id, vehicle_no, driver_id FROM vehicles WHERE id = ?').get(vId);
     if (v) {
       vehicleNo = v.vehicle_no;
       // Core workflow: order assigned to vehicle_no automatically routes to its assigned driver
@@ -25,11 +25,11 @@ function resolveVehicleAndDriver(vehicle_id, driver_id) {
   }
 
   if (dId) {
-    const d = db.prepare('SELECT id, name, vehicle_id FROM drivers WHERE id = ?').get(dId);
+    const d = await db.prepare('SELECT id, name, vehicle_id FROM drivers WHERE id = ?').get(dId);
     if (d) {
       driverName = d.name;
       if (!vId && d.vehicle_id) {
-        const v = db.prepare('SELECT id, vehicle_no FROM vehicles WHERE id = ?').get(d.vehicle_id);
+        const v = await db.prepare('SELECT id, vehicle_no FROM vehicles WHERE id = ?').get(d.vehicle_id);
         if (v) {
           vId = v.id;
           vehicleNo = v.vehicle_no;
@@ -44,9 +44,9 @@ function resolveVehicleAndDriver(vehicle_id, driver_id) {
 }
 
 // GET /api/orders
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const { status, q } = req.query;
-  let rows = db
+  let rows = await db
     .prepare(
       `SELECT o.*,
               c.name AS linked_client_name
@@ -81,7 +81,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/orders
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const {
     client_id,
     client_name,
@@ -105,7 +105,7 @@ router.post('/', (req, res) => {
   let cMat = String(material || '').trim();
 
   if (cId) {
-    const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(cId);
+    const client = await db.prepare('SELECT * FROM clients WHERE id = ?').get(cId);
     if (client) {
       if (!cName) cName = client.name;
       if (!cPhone) cPhone = client.phone;
@@ -127,10 +127,10 @@ router.post('/', (req, res) => {
       ? Number(total_amount)
       : loads * perLoad;
 
-  const { vId, vehicleNo, dId, driverName } = resolveVehicleAndDriver(vehicle_id, driver_id);
-  const orderCode = nextOrderCode();
+  const { vId, vehicleNo, dId, driverName } = await resolveVehicleAndDriver(vehicle_id, driver_id);
+  const orderCode = await nextOrderCode();
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO orders (
         order_code, client_id, client_name, client_phone, site, address,
@@ -157,14 +157,14 @@ router.post('/', (req, res) => {
       String(notes || '').trim()
     );
 
-  const created = db.prepare('SELECT * FROM orders WHERE id = ?').get(result.lastInsertRowid);
+  const created = await db.prepare('SELECT * FROM orders WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json(created);
 });
 
 // PUT /api/orders/:id
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Order not found.' });
 
   const {
@@ -199,7 +199,7 @@ router.put('/:id', (req, res) => {
   let driverName = existing.driver_name;
 
   if (vehicle_id !== undefined || driver_id !== undefined) {
-    const resolved = resolveVehicleAndDriver(
+    const resolved = await resolveVehicleAndDriver(
       vehicle_id !== undefined ? vehicle_id : existing.vehicle_id,
       driver_id !== undefined ? driver_id : vehicle_id !== existing.vehicle_id ? null : existing.driver_id
     );
@@ -218,7 +218,7 @@ router.put('/:id', (req, res) => {
     nextStatus = 'Completed';
   }
 
-  db.prepare(
+  await db.prepare(
     `UPDATE orders
      SET client_id = ?, client_name = ?, client_phone = ?, site = ?, address = ?,
          order_date = ?, material = ?, vehicle_id = ?, vehicle_no = ?,
@@ -246,54 +246,59 @@ router.put('/:id', (req, res) => {
     id
   );
 
-  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  const updated = await db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
   res.json(updated);
 });
 
 // POST /api/orders/:id/complete-load (admin override to log 1 completed load = ₹500)
-router.post('/:id/complete-load', (req, res) => {
+router.post('/:id/complete-load', async (req, res) => {
   const id = Number(req.params.id);
-  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
-  if (!order) return res.status(404).json({ error: 'Order not found.' });
-  if (order.completed_loads >= order.load_count) {
-    return res.status(400).json({ error: 'All loads for this order are already completed.' });
-  }
-
-  const nextLoadNum = order.completed_loads + 1;
-  const newStatus = nextLoadNum >= order.load_count ? 'Completed' : 'In Progress';
   const { weekStart } = getWeekBounds(new Date());
+  const outcome = await withTransaction(async (tx) => {
+    const order = await tx.prepare(`SELECT * FROM orders WHERE id = ?${usePostgres ? ' FOR UPDATE' : ''}`).get(id);
+    if (!order) return { status: 404, error: 'Order not found.' };
+    if (order.completed_loads >= order.load_count) {
+      return { status: 400, error: 'All loads for this order are already completed.' };
+    }
 
-  db.prepare('UPDATE orders SET completed_loads = ?, status = ? WHERE id = ?').run(
-    nextLoadNum,
-    newStatus,
-    id
-  );
-  db.prepare(
-    `INSERT INTO load_completions (
-      order_id, order_code, driver_id, driver_name, vehicle_no, client_name,
-      site, material, load_number, salary_amount, week_start
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 500, ?)`
-  ).run(
-    order.id,
-    order.order_code,
-    order.driver_id,
-    order.driver_name,
-    order.vehicle_no,
-    order.client_name,
-    order.site,
-    order.material,
-    nextLoadNum,
-    weekStart
-  );
+    const nextLoadNum = order.completed_loads + 1;
+    const newStatus = nextLoadNum >= order.load_count ? 'Completed' : 'In Progress';
+    await tx.prepare('UPDATE orders SET completed_loads = ?, status = ? WHERE id = ?').run(
+      nextLoadNum,
+      newStatus,
+      id
+    );
+    await tx.prepare(
+      `INSERT INTO load_completions (
+        order_id, order_code, driver_id, driver_name, vehicle_no, client_name,
+        site, material, load_number, salary_amount, week_start
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 500, ?)`
+    ).run(
+      order.id,
+      order.order_code,
+      order.driver_id,
+      order.driver_name,
+      order.vehicle_no,
+      order.client_name,
+      order.site,
+      order.material,
+      nextLoadNum,
+      weekStart
+    );
 
-  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
-  res.json({ order: updated, salaryAdded: 500 });
+    return {
+      order: await tx.prepare('SELECT * FROM orders WHERE id = ?').get(id),
+      salaryAdded: 500,
+    };
+  });
+  if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
+  res.json(outcome);
 });
 
 // DELETE /api/orders/:id
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const info = db.prepare('DELETE FROM orders WHERE id = ?').run(id);
+  const info = await db.prepare('DELETE FROM orders WHERE id = ?').run(id);
   if (!info.changes) return res.status(404).json({ error: 'Order not found.' });
   res.json({ ok: true });
 });
