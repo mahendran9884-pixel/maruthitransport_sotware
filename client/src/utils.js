@@ -6,6 +6,7 @@ export const MATERIAL_OPTIONS = [
   'Gravel',
   'Blue Metals',
   'Hot Milling',
+  'Kalava Thul',
 ];
 
 export const EXPENSE_TYPES = ['Tyre Puncture', 'Diesel', 'Loading', 'Food', 'Other'];

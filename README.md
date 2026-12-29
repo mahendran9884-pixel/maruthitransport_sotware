@@ -22,7 +22,7 @@ Complete fleet, orders, client payments, expenses, vehicle compliance tracking, 
   - **My Assigned Orders**: Shows orders assigned to the driver's vehicle number (`Order ID`, `Client Name`, tap-to-call `Number`, `Address`, `Material`, progress).
   - **Interactive "Slide to Complete ₹500"**: Drag/swipe to mark each load completed — instantly adds `₹500` to the driver's weekly salary.
   - **My Payments**: Shows This Week's Salary, Unpaid/Pending, Paid, Total Earned, Weekly Salary Report, and Load History.
-- **Standard Material Presets**: `Rupis`, `Savudu`, `M Sand`, `P Sand`, `Gravel`, `Blue Metals`, `Hot Milling` (custom materials also supported).
+- **Standard Material Presets**: `Rupis`, `Savudu`, `M Sand`, `P Sand`, `Gravel`, `Blue Metals`, `Hot Milling`, `Kalava Thul` (custom materials also supported).
 
 ## Quick Start
 
